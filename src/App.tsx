@@ -118,6 +118,7 @@ export default function App(){
  const effectiveDate=dates.includes(date)?date:dates[0]||date;
  const workerRef=useRef<Worker|null>(null);
  const requestId=useRef(0);
+ const latestInput=useRef<ComputeRequest|null>(null);
  const [workerResult,setWorkerResult]=useState<Result|null>(null);
  const [computeError,setComputeError]=useState("");
  useEffect(()=>{
@@ -131,6 +132,7 @@ export default function App(){
    };
    worker.onerror=()=>{
     workerRef.current?.terminate();workerRef.current=null;
+    if(latestInput.current)setWorkerResult(computeHierarchy(latestInput.current));
     setComputeError("Web Worker failed. Using synchronous JavaScript fallback.");
    };
    return ()=>{worker.terminate();if(workerRef.current===worker)workerRef.current=null};
@@ -140,6 +142,7 @@ export default function App(){
   const id=++requestId.current;
   setWorkerResult(null);
   const input:ComputeRequest={rows:rows as unknown as ComputeRequest["rows"],date:effectiveDate,dimensions,manual:manual as ComputeRequest["manual"],mode,kind};
+  latestInput.current=input;
   const worker=workerRef.current;
   if(worker){
    worker.postMessage({id,data:input,preferWasm:true});
