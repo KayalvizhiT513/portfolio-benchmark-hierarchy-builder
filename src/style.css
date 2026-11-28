@@ -150,3 +150,8 @@
 .rule-controls button{display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700}
 .top-right{flex-wrap:wrap;justify-content:flex-end}
 @media(max-width:760px){.top{height:auto;min-height:64px;padding:9px}.top-right{gap:5px}.top-right .secondary,.top-right .primary{font-size:10px;padding:7px}.rule-group-head{flex-direction:column;align-items:flex-start}}
+
+.compute-status{white-space:nowrap;border:1px solid #d4e5f4;background:#eef7ff;color:#346d9e;border-radius:6px;font-size:10px;font-weight:700;padding:6px 9px}
+.worker-error{background:#fff6e8;color:#946321;padding:8px 14px;font-size:11px;border-bottom:1px solid #f2dfbb}
+@media(max-width:900px){.compute-status{font-size:9px;padding:5px}.graph-first .canvas-tools>span:not(.compute-status){display:none}}
+@media(max-width:600px){.compute-status{max-width:100px;overflow:hidden;text-overflow:ellipsis}}
