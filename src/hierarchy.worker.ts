@@ -1,8 +1,9 @@
 /// <reference lib="webworker" />
 import {computeHierarchy,generatePaths,type ComputeRequest} from "./hierarchyEngine";
-type InputMessage={id:number;data:ComputeRequest;preferWasm?:boolean};
+type InputMessage={id:number;data:Omit<ComputeRequest,"rows"> & {rows?:ComputeRequest["rows"]};preferWasm?:boolean};
 type OutputMessage={id:number;result:ReturnType<typeof computeHierarchy>};
 type WasmModule={generate_paths_json:(json:string)=>string};
+let cachedRows:ComputeRequest["rows"]|null=null;
 let engine:WasmModule|null=null;
 let loadAttempted=false;
 async function wasmEngine():Promise<WasmModule|null>{
@@ -21,6 +22,9 @@ async function wasmEngine():Promise<WasmModule|null>{
 self.addEventListener("message",async(event:MessageEvent<InputMessage>)=>{
  const {id,data,preferWasm}=event.data;
  try{
+  if(data.rows)cachedRows=data.rows;
+  if(!cachedRows)throw Error("Worker dataset has not been initialized");
+  const input:ComputeRequest={...data,rows:cachedRows};
   let generate=generatePaths;
   const wasm=preferWasm?await wasmEngine():null;
   if(wasm){
@@ -29,7 +33,7 @@ self.addEventListener("message",async(event:MessageEvent<InputMessage>)=>{
     return JSON.parse(json) as ReturnType<typeof generatePaths>;
    };
   }
-  const result=computeHierarchy(data,generate);
+  const result=computeHierarchy(input,generate);
   result.engine=wasm?"wasm":"javascript";
   (self as DedicatedWorkerGlobalScope).postMessage({id,result} satisfies OutputMessage);
  }catch(error){
