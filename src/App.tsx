@@ -1,4 +1,5 @@
-import React, {useEffect,useMemo,useState} from "react";
+import React, {useEffect,useMemo,useRef,useState} from "react";
+import {computeHierarchy,type ComputeRequest,type Result} from "./hierarchyEngine";
 import {RuleExpr,condition,emptyRule,updateRule,deleteRule,matches,missingAttributes} from "./rules";
 import {eightAttributeSample} from "./sampleData";
 import {Activity,ArrowDownToLine,ArrowUpRight,Check,ChevronDown,ChevronRight,Copy,Database,FolderTree,GitBranch,GripVertical,Layers3,LayoutGrid,Plus,RotateCcw,Search,Settings2,Trash2,Undo2,Redo2,Upload, X} from "lucide-react";
@@ -110,23 +111,45 @@ export default function App(){
  const [search,setSearch]=useState("");
  const [toast,setToast]=useState("");
  const [history,setHistory]=useState<Record<string,{past:Config[];future:Config[]}>>({});
- const config=configs[key]||initial(kind,mode);
+ const initialConfig=useMemo(()=>initial(kind,mode),[kind,mode]);
+ const config=configs[key]||initialConfig;
  const {nodes:manual,rows,dimensions}=config;
  const dates=[...new Set(rows.map(r=>r.date))].sort();
  const effectiveDate=dates.includes(date)?date:dates[0]||date;
- const generated=useMemo(()=>{
- const base=mode==="Automatic"?generate(rows,effectiveDate,dimensions,"root"):mode==="Hybrid"?manual.filter(n=>n.origin==="manual"&&n.filters&&Object.keys(n.filters).length===4).flatMap(n=>{
-  const subset=rows.filter(r=>Object.entries(n.filters!).every(([key,value])=>dimensionValue(r,key)===value));
-  return generate(subset,effectiveDate,dimensions.slice(4,8),n.id);
- }):[];
- const grouped=manual.filter(n=>n.origin==="manual"&&n.groupBy).flatMap(n=>{
-  const subset=rows.filter(r=>Object.entries(n.filters||{}).every(([key,value])=>dimensionValue(r,key)===value));
-  const invalid=missingAttributes(subset as unknown as Array<{assetId:string;date:string;[key:string]:unknown}>,[n.groupBy!]);
-  if(invalid.length)return [];
-  return generate(subset,effectiveDate,[n.groupBy!],n.id);
- });
- return [...base,...grouped];
-},[mode,manual,rows,effectiveDate,dimensions]);
+ const workerRef=useRef<Worker|null>(null);
+ const requestId=useRef(0);
+ const [workerResult,setWorkerResult]=useState<Result|null>(null);
+ const [computeError,setComputeError]=useState("");
+ useEffect(()=>{
+  try{
+   const worker=new Worker(new URL("./hierarchy.worker.ts",import.meta.url),{type:"module"});
+   workerRef.current=worker;
+   worker.onmessage=(event:MessageEvent<{id:number;result:Result}>)=>{
+    if(event.data.id!==requestId.current)return;
+    setWorkerResult(event.data.result);
+    setComputeError(event.data.result.error||"");
+   };
+   worker.onerror=()=>{
+    workerRef.current?.terminate();workerRef.current=null;
+    setComputeError("Web Worker failed. Using synchronous JavaScript fallback.");
+   };
+   return ()=>{worker.terminate();if(workerRef.current===worker)workerRef.current=null};
+  }catch{setComputeError("Web Worker unavailable. Using JavaScript fallback.")}
+ },[]);
+ useEffect(()=>{
+  const id=++requestId.current;
+  setWorkerResult(null);
+  const input:ComputeRequest={rows:rows as unknown as ComputeRequest["rows"],date:effectiveDate,dimensions,manual:manual as ComputeRequest["manual"],mode,kind};
+  const worker=workerRef.current;
+  if(worker){
+   worker.postMessage({id,data:input,preferWasm:true});
+  }else{
+   // Older browsers or worker failures: functionality remains available.
+   const result=computeHierarchy(input);
+   setWorkerResult(result);setComputeError(result.error||"");
+  }
+ },[manual,rows,effectiveDate,dimensions,mode,kind]);
+ const generated=(workerResult?.generated||[]) as Node[];
  const nodes=mode==="Automatic"?[...manual.filter(n=>n.id==="root"),...generated]:[...manual.filter(n=>n.origin==="manual"),...generated];
  const active=nodes.find(n=>n.id===selection)||nodes.find(n=>n.id===config.selected)||nodes[0];
  const holdings=active?previewRows(active,nodes,rows,effectiveDate,kind):[];
@@ -212,8 +235,7 @@ export default function App(){
  function row(n:Node):React.ReactNode{
   const children=nodes.filter(c=>c.parent===n.id);
   const isOpen=expanded.has(n.id);
-  const holdingsAtNode=previewRows(n,nodes,rows,effectiveDate,kind);
-  const count=new Set(holdingsAtNode.map(r=>r.assetId)).size;
+  const count=workerResult?.counts[n.id];
   const draggable=n.origin==="manual"&&n.id!=="root";
   return <li className="diagram-branch" key={n.id}>
     <div className={"diagram-card "+(active?.id===n.id?"selected ":"")+(n.origin==="generated"?"generated ":"")+(n.independent?"independent":"")}
@@ -225,7 +247,7 @@ export default function App(){
         <span className="diagram-icon"><Layers3 size={15}/></span>
         <span className="diagram-text"><strong>{n.name}</strong><small>{n.independent?"Independent benchmark":n.origin==="generated"?"Data generated":"Manual definition"}</small></span>
       </button>
-      <span className="diagram-stat" title={count+" distinct securities"}>{count} <small>assets</small></span>
+      <span className="diagram-stat" title={count+" distinct securities"}>{count??"…"} <small>assets</small></span>
       <div className="diagram-actions">
         {draggable&&<span className="drag-hint" title="Drag card onto another parent"><GripVertical size={14}/></span>}
         {mode!=="Automatic"&&n.origin==="manual"&&<button title="Add child" onClick={()=>add(n.id)}><Plus size={14}/></button>}
@@ -249,7 +271,7 @@ export default function App(){
     <button className="panel-drawer-tab" title={leftOpen?"Collapse data panel":"Open data panel"} aria-label={leftOpen?"Collapse data panel":"Open data panel"} aria-expanded={leftOpen} onClick={()=>setLeftOpen(v=>!v)}><Database size={19}/><span>Data & settings</span>{leftOpen?<ChevronRight size={15}/>:<ChevronDown size={15}/>}</button>
     <div className="drawer-body"><section className="panel-content"><div className="panel-title"><div><Database size={17}/> Data sources</div><button onClick={()=>setSide(side==="Data"?"Configure":"Data")} title="Switch panel"><Settings2 size={16}/></button></div>{side==="Data"?<><div className="subhead">SAMPLE DATASETS <span>03</span></div><label className="dataset"><input type="checkbox" checked={rows.length===1000&&rows.some(r=>r.assetId==="SEC101")} onChange={()=>loadSample("eight")}/><span className="dataset-icon"><Layers3 size={16}/></span><span><b>Eight-attribute dated sample</b><small>1,000 rows · 200 securities · 5 dates · dynamic desk</small></span></label><label className="dataset"><input type="checkbox" checked={rows.some(r=>r.assetId==="SEC001")&&rows.length===DATA.length} onChange={()=>loadSample("portfolio")}/><span className="dataset-icon"><LayoutGrid size={16}/></span><span><b>Multi-region portfolio</b><small>2 dates · 9 securities · 6 managers</small></span></label><label className="dataset"><input type="checkbox" checked={rows.some(r=>r.assetId==="IDX001")&&rows.length===BENCH.length} onChange={()=>loadSample("benchmark")}/><span className="dataset-icon purple"><Activity size={16}/></span><span><b>Custom benchmark</b><small>2 dates · independently composed</small></span></label><label className="upload"><Upload size={18}/><b>Upload your dataset</b><span>CSV or JSON · mapped columns</span><input type="file" accept=".csv,.json" hidden onChange={e=>fileUpload(e.target.files?.[0]||null)}/></label><div className="subhead">AVAILABLE DIMENSIONS</div><div className="dimensions">{dims.map(d=><div key={d} className="dimension"><Layers3 size={14}/>{labels[d]}<span>{new Set(rows.map(r=>(r as unknown as Record<string,unknown>)[d])).size}</span></div>)}</div><button className="text-button" onClick={()=>saveFile("sample-data.csv",csv(rows),"text/csv")}><ArrowDownToLine size={14}/> Download source data</button></>:<><div className="subhead">HIERARCHY DIMENSIONS</div><p className="hint">Use arrows to change the generation order. Changes apply to Automatic and Hybrid views.</p>{dimensions.map((d,i)=><div className="dimension order" key={d}><span className="order-num">{i+1}</span>{labels[d]}<div><button disabled={i===0} onClick={()=>commit(c=>{const a=[...c.dimensions];[a[i],a[i-1]]=[a[i-1],a[i]];return {...c,dimensions:a}})}>↑</button><button disabled={i===dimensions.length-1} onClick={()=>commit(c=>{const a=[...c.dimensions];[a[i],a[i+1]]=[a[i+1],a[i]];return {...c,dimensions:a}})}>↓</button></div></div>)}<p className="hint">Hybrid uses four manual classification attributes (Asset class through Style), then generates Sector, Fund, Manager and Desk from data. Root is separate.</p></>}</section>
    </div></div>
-   <section className="panel canvas"><div className="panel-title"><div><GitBranch size={17}/> Structure explorer <span className="live">LIVE</span></div><div className="canvas-tools"><button title={maximized?"Restore workspace panels":"Focus graph canvas"} aria-label={maximized?"Restore panels":"Focus graph"} onClick={()=>{setMaximized(v=>!v);setLeftOpen(false);setRightOpen(false)}}><Layers3 size={16}/></button><button title="Open source data" onClick={()=>{setSide("Data");setLeftOpen(true);setMaximized(false)}}><Database size={16}/></button><button title="Open node inspector" onClick={()=>{setRightOpen(true);setMaximized(false)}}><Settings2 size={16}/></button><span>{nodes.length} nodes</span><button title="Expand all" onClick={()=>setExpanded(new Set(nodes.map(n=>n.id)))}><Plus size={16}/></button><button title="Collapse all" onClick={()=>setExpanded(new Set(["root"]))}><X size={16}/></button></div></div><div className="tree-head"><span>HIERARCHY / {kind.toUpperCase()}</span><span>DRAG A CARD ONTO ANOTHER CARD TO MOVE IT</span></div><div className="tree-scroll diagram-scroll"><div className="diagram-stage"><ul className="diagram-root">{nodes.filter(n=>n.parent===null).map(n=>row(n))}</ul>{mode!=="Automatic"&&<button className="add-root" onClick={()=>add("root")}><Plus size={15}/> Add top-level node</button>}</div></div><div className="legend"><span><i className="dot manual"/> Manually defined</span><span><i className="dot automatic"/> Data generated</span>{kind==="Benchmark"&&<span><i className="dot independent"/> Independent</span>}</div></section>
+   <section className="panel canvas"><div className="panel-title"><div><GitBranch size={17}/> Structure explorer <span className="live">LIVE</span></div><div className="canvas-tools"><span className="compute-status" title="Generated hierarchies and counts run off the main thread; WASM is optional">{workerResult?workerResult.engine==="wasm"?"Worker + WASM":"Web Worker · JS":"Computing…"}{workerResult&&!workerResult.error?" · "+workerResult.timeMs.toFixed(0)+"ms":""}</span><button title={maximized?"Restore workspace panels":"Focus graph canvas"} aria-label={maximized?"Restore panels":"Focus graph"} onClick={()=>{setMaximized(v=>!v);setLeftOpen(false);setRightOpen(false)}}><Layers3 size={16}/></button><button title="Open source data" onClick={()=>{setSide("Data");setLeftOpen(true);setMaximized(false)}}><Database size={16}/></button><button title="Open node inspector" onClick={()=>{setRightOpen(true);setMaximized(false)}}><Settings2 size={16}/></button><span>{nodes.length} nodes</span><button title="Expand all" onClick={()=>setExpanded(new Set(nodes.map(n=>n.id)))}><Plus size={16}/></button><button title="Collapse all" onClick={()=>setExpanded(new Set(["root"]))}><X size={16}/></button></div></div>{computeError&&<div className="worker-error" role="alert">{computeError}</div>}<div className="tree-head"><span>HIERARCHY / {kind.toUpperCase()}</span><span>DRAG A CARD ONTO ANOTHER CARD TO MOVE IT</span></div><div className="tree-scroll diagram-scroll"><div className="diagram-stage"><ul className="diagram-root">{nodes.filter(n=>n.parent===null).map(n=>row(n))}</ul>{mode!=="Automatic"&&<button className="add-root" onClick={()=>add("root")}><Plus size={15}/> Add top-level node</button>}</div></div><div className="legend"><span><i className="dot manual"/> Manually defined</span><span><i className="dot automatic"/> Data generated</span>{kind==="Benchmark"&&<span><i className="dot independent"/> Independent</span>}</div></section>
    <div className="panel inspector">
     <button className="panel-drawer-tab" title={rightOpen?"Collapse inspector":"Open inspector"} aria-label={rightOpen?"Collapse inspector":"Open inspector"} aria-expanded={rightOpen} onClick={()=>setRightOpen(v=>!v)}><Settings2 size={19}/><span>Node inspector</span>{rightOpen?<ChevronRight size={15}/>:<ChevronDown size={15}/>}</button>
     <div className="drawer-body"><section className="panel-content"><div className="panel-title"><div><Settings2 size={17}/> Node inspector</div><span className="muted">DETAILS</span></div>{active&&<><div className="inspector-main"><div className="inspector-icon"><FolderTree size={23}/></div><div className="inspector-title">{active.name}</div><span className={"tag "+(active.origin==="generated"?"generated":"")}>{active.independent?"Independent definition":active.origin==="generated"?"Auto-generated node":"Manual node"}</span><div className="metrics"><div><small>SECURITIES</small><b>{new Set(holdings.map(r=>r.assetId)).size}</b></div><div><small>POSITIONS</small><b>{holdings.length}</b></div><div><small>WEIGHT TOTAL</small><b>{fmt(holdings.reduce((s,r)=>s+r.weight,0))}</b></div></div><div className="detail"><span>Node ID</span><code title={active.id}>{active.id.slice(0,17)}</code></div><div className="detail"><span>Parent</span><b>{nodes.find(n=>n.id===active.parent)?.name||"None (root)"}</b></div><div className="detail"><span>Children</span><b>{nodes.filter(n=>n.parent===active.id).length}</b></div><div className="detail"><span>Source</span><b>{active.independent?"Independent benchmark":active.origin==="manual"?"Visual editor":"Data labels"}</b></div></div>{active.origin==="manual"&&nodes.every(n=>n.parent!==active.id)&&kind==="Portfolio"&&<div className="assignments"><div className="assign-title">ASSIGN SECURITIES <span>{active.assignedAssetIds?.length??"Auto"}</span></div><p>Pick source securities for this leaf. Assignments are used for every effective date where the security exists.</p><div className="assign-list">{total.map(r=><label key={r.assetId}><input type="checkbox" checked={active.assignedAssetIds?active.assignedAssetIds.includes(r.assetId):active.name===r.manager} onChange={e=>{const existing=active.assignedAssetIds??total.filter(x=>x.manager===active.name).map(x=>x.assetId);const next=e.target.checked?[...new Set([...existing,r.assetId])]:existing.filter(x=>x!==r.assetId);commit(c=>({...c,nodes:c.nodes.map(n=>n.id===active.id?{...n,assignedAssetIds:next}:n)}))}}/>{r.assetName}<code>{r.assetId}</code></label>)}</div></div>}{kind==="Benchmark"&&active.origin==="manual"&&active.independent&&<div className="benchmark-rules">
