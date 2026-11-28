@@ -130,3 +130,13 @@ The CSV is also committed at [sample-data/eight-attributes-1000-rows.csv](sample
 Each date has 200 positions. The sample contains 1,000 total records. Several records change their `manager` or `desk` over the dates. For example, `SEC101` moves from **Desk North** in January to **Desk South** in February, then **Desk West** in March. Its `assetId` is unchanged. Select an effective date before inspecting or comparing the generated terminal nodes.
 
 Automatic classification requires non-empty values in **every selected hierarchy attribute on every input row**. Data with null or empty selected attributes must be fixed before auto-building; no placeholder leaf is generated.
+
+## Scalable browser computation: Web Worker + optional WASM
+
+The UI now delegates date-scoped hierarchy generation and per-node security counts to `src/hierarchy.worker.ts`. This moves the main computational workload off the React render thread. Responses are tagged with increasing request IDs; an older response is ignored after the user changes date, mode or hierarchy.
+
+**Automatic mode** computes membership counts in a single pass over the selected date's records and eight classification attributes, rather than searching all rows separately for every generated leaf. This improves the asymptotic cost of automatic counting from roughly `records × leaves` to `records × depth`.
+
+A Rust/WASM implementation of hierarchy *path generation* is available under `wasm/`. WASM is **optional**: ordinary `npm install && npm run build` (including Render) uses the JavaScript engine **inside the worker**. To enable WASM, install Rust + `wasm-pack`, run `npm run build:wasm` before the Vite build, and deploy the generated `public/wasm` artifacts. The worker attempts to load those assets, falling back to JavaScript when absent. The graph displays the actual engine and last computation time.
+
+**Important performance limits:** This is a scalable compute foundation, not an unlimited-memory or million-node renderer. Dataset transfer/structured cloning, non-automatic manual rule matching, browser RAM, large DOM trees, and SVG/CSS layout can still dominate at large scales. For production-scale datasets, add incremental data loading, worker-side dataset caching, collapsed-node virtualization/canvas rendering, and server-side aggregates. Measure end-to-end latency and memory; WASM is not automatically faster due to serialization overhead.
