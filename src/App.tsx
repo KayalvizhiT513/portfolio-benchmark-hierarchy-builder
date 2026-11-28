@@ -117,6 +117,7 @@ export default function App(){
  const dates=[...new Set(rows.map(r=>r.date))].sort();
  const effectiveDate=dates.includes(date)?date:dates[0]||date;
  const workerRef=useRef<Worker|null>(null);
+ const lastSentRows=useRef<ComputeRequest["rows"]|null>(null);
  const requestId=useRef(0);
  const latestInput=useRef<ComputeRequest|null>(null);
  const [workerResult,setWorkerResult]=useState<Result|null>(null);
@@ -125,6 +126,7 @@ export default function App(){
   try{
    const worker=new Worker(new URL("./hierarchy.worker.ts",import.meta.url),{type:"module"});
    workerRef.current=worker;
+   lastSentRows.current=null;
    worker.onmessage=(event:MessageEvent<{id:number;result:Result}>)=>{
     if(event.data.id!==requestId.current)return;
     setWorkerResult(event.data.result);
@@ -145,7 +147,9 @@ export default function App(){
   latestInput.current=input;
   const worker=workerRef.current;
   if(worker){
-   worker.postMessage({id,data:input,preferWasm:true});
+   const sendRows=lastSentRows.current!==input.rows;
+   worker.postMessage({id,data:sendRows?input:{...input,rows:undefined},preferWasm:true});
+   if(sendRows)lastSentRows.current=input.rows;
   }else{
    // Older browsers or worker failures: functionality remains available.
    const result=computeHierarchy(input);
