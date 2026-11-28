@@ -133,7 +133,7 @@ Automatic classification requires non-empty values in **every selected hierarchy
 
 ## Scalable browser computation: Web Worker + optional WASM
 
-The UI now delegates date-scoped hierarchy generation and per-node security counts to `src/hierarchy.worker.ts`. This moves the main computational workload off the React render thread. Responses are tagged with increasing request IDs; an older response is ignored after the user changes date, mode or hierarchy.
+The UI now delegates date-scoped hierarchy generation and per-node security counts to `src/hierarchy.worker.ts`. This moves the main computational workload off the React render thread. Responses are tagged with increasing request IDs; an older response is ignored after the user changes date, mode or hierarchy. Source data is retained in the worker and only retransferred when the dataset reference changes, reducing message-copy overhead during date navigation.
 
 **Automatic mode** computes membership counts in a single pass over the selected date's records and eight classification attributes, rather than searching all rows separately for every generated leaf. This improves the asymptotic cost of automatic counting from roughly `records × leaves` to `records × depth`.
 
