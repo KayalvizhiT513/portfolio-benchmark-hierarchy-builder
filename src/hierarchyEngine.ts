@@ -81,6 +81,27 @@ function computeCounts(nodes:TreeNode[],rows:SourceRow[],kind:Kind):Record<strin
  for(const node of nodes)visit(node);
  return result;
 }
+// Automatic mode is a deterministic path partition. Aggregate once per record,
+// not once per leaf: O(records * hierarchy depth), not O(records * leaf nodes).
+function countAutomatic(rows:SourceRow[],dimensions:string[],nodes:TreeNode[]):Record<string,number>{
+ const validIds=new Set(nodes.map(n=>n.id));
+ const memberSets=new Map<string,Set<string>>();
+ const rootMembers=new Set<string>();
+ for(const row of rows){
+  rootMembers.add(row.assetId);
+  let path="root";
+  for(const dimension of dimensions){
+   path+="/"+dimension+":"+text(row,dimension);
+   if(!validIds.has(path))break;
+   let members=memberSets.get(path);
+   if(!members){members=new Set<string>();memberSets.set(path,members)}
+   members.add(row.assetId);
+  }
+ }
+ const result:Record<string,number>={root:rootMembers.size};
+ for(const node of nodes)if(node.origin==="generated")result[node.id]=memberSets.get(node.id)?.size||0;
+ return result;
+}
 export function computeHierarchy(input:ComputeRequest,generate=generatePaths):Result{
  const started=performance.now();
  const {rows,date,dimensions,manual,mode,kind}=input;
@@ -103,5 +124,5 @@ export function computeHierarchy(input:ComputeRequest,generate=generatePaths):Re
   generated.push(...generate(subset,[node.groupBy],node.id));
  }
  const nodes=mode==="Automatic"?[...manual.filter(n=>n.id==="root"),...generated]:[...manual,...generated];
- return {generated,counts:computeCounts(nodes,current,kind),timeMs:performance.now()-started,engine:"javascript"};
+ return {generated,counts:mode==="Automatic"?countAutomatic(current,dimensions,nodes):computeCounts(nodes,current,kind),timeMs:performance.now()-started,engine:"javascript"};
 }
