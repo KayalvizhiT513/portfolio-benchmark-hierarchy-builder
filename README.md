@@ -131,27 +131,12 @@ Each date has 200 positions. The sample contains 1,000 total records. Several re
 
 Automatic classification requires non-empty values in **every selected hierarchy attribute on every input row**. Data with null or empty selected attributes must be fixed before auto-building; no placeholder leaf is generated.
 
-## Scale Lab (millions of data points)
+## Scalable browser computation: Web Worker + optional WASM
 
-Open `#/lab` (or the "Scale Lab" button on the classic builder). It is a stress-test harness for building reporting hierarchies on top of a very large data pile.
+The UI now delegates date-scoped hierarchy generation and per-node security counts to `src/hierarchy.worker.ts`. This moves the main computational workload off the React render thread. Responses are tagged with increasing request IDs; an older response is ignored after the user changes date, mode or hierarchy. Source data is retained in the worker and only retransferred when the dataset reference changes, reducing message-copy overhead during date navigation.
 
-**Data.** Generated deterministically in a Web Worker as columnar typed arrays (no per-row JS objects): 782 business days (~3 years) × positions (account × security), with trailing 3M/12M returns, 3M volatility and weight per row, plus account metadata (manager, type, mandate, domicile) and security metadata (country, sector, asset class, currency). 100K to 10M rows; 5M rows is ~120 MB inside the worker. The main thread only ever receives per-node summaries.
+**Automatic mode** computes membership counts in a single pass over the selected date's records and eight classification attributes, rather than searching all rows separately for every generated leaf. This improves the asymptotic cost of automatic counting from roughly `records × leaves` to `records × depth`.
 
-**Construction rules** (right-click the pile or any node, or use the `+` button / Shift+F10): account-level, security-level, returns-based, top-N, bottom-N, ranking, percentile, effective-dated, logical (AND/OR), explicit constituents, aggregation factors. A child node is its rule applied to its parent's constituents.
+A Rust/WASM implementation of hierarchy *path generation* is available under `wasm/`. WASM is **optional**: ordinary `npm install && npm run build` (including Render) uses the JavaScript engine **inside the worker**. To enable WASM, install Rust + `wasm-pack`, run `npm run build:wasm` before the Vite build, and deploy the generated `public/wasm` artifacts. The worker attempts to load those assets, falling back to JavaScript when absent. The graph displays the actual engine and last computation time.
 
-**Effective dating.** Constituents are evaluated per date, never from today's snapshot. A dated rule is a list of periods, each with its own rule; outside every period the node is empty. The node chart's red line shows how little of history's membership survives into today's snapshot.
-
-**Point-in-time vs hindsight.** Every ranking/returns rule has an "information used" switch. *Point-in-time* uses trailing metrics computed from data through the previous close (no same-day leakage; early dates without enough history are not rankable). *Hindsight* uses full-sample values on every date and is flagged HINDSIGHT in the tree.
-
-**Measuring the UI.** The bottom strip shows live FPS, p95/worst frame time and long tasks. "Run stress test" scripts: generate → build N-node tree → scrub the as-of date → scroll the tree *while* a full backtest (every node × every date) runs in the worker → select deep nodes. A final control stage deliberately blocks the main thread to prove the monitor detects stalls. `#/lab?autostress=ROWS,NODES` runs it unattended and logs `STRESS_REPORT` to the console.
-
-**Headless checks (Node, same engine as the worker).**
-
-```
-npm run verify                    # rule-engine correctness (dated rules, PIT vs hindsight, ranking, factors)
-npm run bench -- 5000000 10000    # rows, nodes
-```
-
-WebAssembly is intentionally not used: the hot loops are tight typed-array scans at ~8-10M member-rows/s per worker, and the UI is never blocked, so there is nothing yet that justifies it.
-
-**Flow diagram.** The top panel is a hybrid of a node graph and a Sankey: every node is a card (rule type, rule text, rows, share of parent, and a coverage mini-bar) and the bands between cards are as thick as the share of the parent's rows they carry. Rows that no child takes flow into a hatched *Pending* chip beside the children (click it to add a rule that covers them); rows that sit in more than one child outline the parent in red. Drag to pan, scroll to zoom, *Fit all* / *Focus branch* / *Full screen* to navigate; *Detail* sets how many nodes are drawn (shallow levels first, hidden siblings become "+N more groups"). The list below stays the keyboard-accessible view of the same tree.
+**Important performance limits:** This is a scalable compute foundation, not an unlimited-memory or million-node renderer. Dataset transfer/structured cloning, non-automatic manual rule matching, browser RAM, large DOM trees, and SVG/CSS layout can still dominate at large scales. For production-scale datasets, add incremental data loading, worker-side dataset caching, collapsed-node virtualization/canvas rendering, and server-side aggregates. Measure end-to-end latency and memory; WASM is not automatically faster due to serialization overhead.
