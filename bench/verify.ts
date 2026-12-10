@@ -1,0 +1,98 @@
+// Correctness checks for the rule engine. Run: npm run verify
+import { generateDataset } from "../src/engine/dataset";
+import { Engine } from "../src/engine/engine";
+import type { Rule } from "../src/engine/types";
+
+const ds = generateDataset(300_000), eng = new Engine();
+eng.setDataset(ds);
+let fails = 0;
+const ok = (name: string, cond: boolean, info = "") => { console.log((cond ? "PASS " : "FAIL ") + name + (info ? "  " + info : "")); if (!cond) fails++; };
+const day = 500, early = 100;
+const run = (rule: Rule, d = day, parent = "root") => eng.preview(parent, rule, d);
+eng.upsert([{ id: "root", parent: null, rule: null }]);
+
+const all = run({ t: "logical", join: "AND", conds: [] });
+ok("pile has rows on date", all.count === ds.dayOff[day + 1] - ds.dayOff[day], String(all.count));
+const g = run({ t: "account", field: "manager", values: ["George"] });
+ok("account-level: George subset", g.count > 0 && g.count < all.count, `${g.count}/${all.count}`);
+const secs = run({ t: "topN", n: 20, metric: "ret63", level: "security", info: "pit" });
+// every held security counts once per holding account, so rows >= 20 and distinct securities == 20
+const top = (() => { eng.upsert([{ id: "t", parent: "root", rule: { t: "topN", n: 20, metric: "ret63", level: "security", info: "pit" } }]); return eng.rootMembers(day); })();
+const appliedTop = eng.compile({ t: "topN", n: 20, metric: "ret63", level: "security", info: "pit" })(day, top);
+const distinct = new Set<number>(); for (const r of appliedTop.idx) distinct.add(ds.posSec[ds.rowPos[r]]);
+ok("top-N selects exactly 20 distinct securities", distinct.size === 20, `${distinct.size} securities, ${secs.count} rows`);
+const bot = eng.compile({ t: "bottomN", n: 10, metric: "ret63", level: "security", info: "pit" })(day, top);
+const bset = new Set<number>(); for (const r of bot.idx) bset.add(ds.posSec[ds.rowPos[r]]);
+ok("bottom-N selects exactly 10", bset.size === 10);
+const minTop = Math.min(...[...distinct].map((s) => { const r = appliedTop.idx.find((x) => ds.posSec[ds.rowPos[x]] === s)!; return ds.ret63[r]; }));
+const maxBot = Math.max(...[...bset].map((s) => { const r = bot.idx.find((x) => ds.posSec[ds.rowPos[x]] === s)!; return ds.ret63[r]; }));
+ok("top-N returns > bottom-N returns", minTop > maxBot);
+const pct = run({ t: "percentile", metric: "ret63", level: "account", info: "pit", from: 0, to: 25 });
+ok("top 25% of accounts is ~quarter of rows", pct.count > all.count * 0.1 && pct.count < all.count * 0.45, `${pct.count}/${all.count}`);
+const rtn = run({ t: "returns", metric: "ret63", op: "gt", threshold: 10, info: "pit" });
+ok("returns > 10% filter", rtn.count > 0 && rtn.count < all.count);
+const warm = run({ t: "returns", metric: "ret63", op: "gt", threshold: -100, info: "pit" }, 10);
+ok("PIT metric unavailable before warm-up (no hindsight leak)", warm.count === 0, `count=${warm.count}`);
+const hind = run({ t: "returns", metric: "ret63", op: "gt", threshold: -100, info: "hindsight" }, 10);
+ok("hindsight metric exists before warm-up (look-ahead)", hind.count > 0, `count=${hind.count}`);
+const rkP = eng.compile({ t: "topN", n: 20, metric: "ret63", level: "security", info: "pit" });
+const rkH = eng.compile({ t: "topN", n: 20, metric: "ret63", level: "security", info: "hindsight" });
+const setOf = (m: { idx: Uint32Array }) => new Set([...m.idx].map((r) => ds.posSec[ds.rowPos[r]]));
+const sp = setOf(rkP(day, eng.rootMembers(day))), sh = setOf(rkH(day, eng.rootMembers(day)));
+ok("PIT and hindsight top-N differ", [...sp].some((x) => !sh.has(x)), `overlap ${[...sp].filter((x) => sh.has(x)).length}/20`);
+// No same-day leakage: ret63 on day d must equal the compounded ret1d of days d-63..d-1 (excluding day d itself).
+{
+  const p = 5, byDay = new Map<number, number>();
+  for (let d = 0; d < ds.D; d++) for (let r = ds.dayOff[d]; r < ds.dayOff[d + 1]; r++) if (ds.rowPos[r] === p) byDay.set(d, r);
+  const d = 400; let acc = 1;
+  for (let k = d - 63; k <= d - 1; k++) acc *= 1 + ds.ret1d[byDay.get(k)!];
+  const got = ds.ret63[byDay.get(d)!], withToday = acc * (1 + ds.ret1d[byDay.get(d)!]) / (1 + ds.ret1d[byDay.get(d - 63)!]) - 1;
+  ok("PIT ret63 uses returns through d-1 only (no same-day leak)", Math.abs(got - (acc - 1)) < 1e-4 && Math.abs(got - withToday) > 1e-6, `got ${got.toFixed(5)} expected ${(acc - 1).toFixed(5)}`);
+}
+const dated: Rule = { t: "dated", segments: [{ from: ds.dates[200], to: ds.dates[400], rule: { t: "account", field: "manager", values: ["George"] } }] };
+ok("dated rule active inside segment", run(dated, 300).count > 0);
+ok("dated rule empty outside segment", run(dated, 100).count === 0 && run(dated, 600).count === 0);
+const dated2: Rule = { t: "dated", segments: [{ from: ds.dates[0], to: ds.dates[300], rule: { t: "account", field: "manager", values: ["George"] } }, { from: ds.dates[301], to: ds.dates[781], rule: { t: "account", field: "manager", values: ["Priya"] } }] };
+ok("dated rule switches construction rule", run(dated2, 300).count === run({ t: "account", field: "manager", values: ["George"] }, 300).count && run(dated2, 301).count === run({ t: "account", field: "manager", values: ["Priya"] }, 301).count);
+const lg = run({ t: "logical", join: "AND", conds: [{ field: "manager", op: "eq", value: "George" }, { field: "sector", op: "eq", value: "Technology" }] });
+ok("logical AND narrower than either side", lg.count <= g.count && lg.count <= run({ t: "security", field: "sector", values: ["Technology"] }).count, String(lg.count));
+const lo = run({ t: "logical", join: "OR", conds: [{ field: "manager", op: "eq", value: "George" }, { field: "sector", op: "eq", value: "Technology" }] });
+ok("logical OR wider than AND", lo.count >= g.count);
+const ex = run({ t: "explicit", level: "account", ids: ["ACC0001", "ACC0002", "ACC0003"] });
+ok("explicit accounts A,B,C", ex.count > 0 && ex.count <= 3 * (ds.P / ds.A));
+eng.upsert([{ id: "agg", parent: "root", rule: { t: "aggregation", items: [{ id: "ACC0001", factor: 0.6 }, { id: "ACC0002", factor: 0.4 }] } }]);
+const sl = await eng.slice(day, 1);
+const ai = sl!.ids.indexOf("agg");
+ok("aggregation factors 60/40 sum to 1.0 total weight", Math.abs(sl!.weight[ai] - 1) < 1e-4, sl!.weight[ai].toFixed(5));
+const s = await eng.series("agg", 2);
+eng.upsert([{ id: "rk", parent: "root", rule: { t: "topN", n: 20, metric: "ret63", level: "security", info: "pit" } }]);
+const s2 = await eng.series("rk", 3);
+const meanOverlap = s2!.overlapLatest.slice(300, 700).reduce((a, b) => a + b, 0) / 400;
+ok("using today's constituents for history would be wrong (overlap << 100%)", meanOverlap < 0.5, (meanOverlap * 100).toFixed(1) + "% mean overlap");
+ok("series length == days", s!.count.length === ds.D);
+// coverage: children that partition the parent cover 100%; a partial child leaves a remainder; overlap is detected
+eng.clearTree();
+eng.upsert([{ id: "root", parent: null, rule: null }]);
+for (const m of ["George", "Priya", "Alice", "Mateo", "Hana", "Omar", "Sofia", "Liam", "Chen", "Ingrid", "Raj", "Zara"]) eng.upsert([{ id: "m" + m, parent: "root", rule: { t: "account", field: "manager", values: [m] } }]);
+let cv = eng.coverageAt("root", day);
+ok("every manager as a child fully covers the pile", cv.coveredCount === cv.parentCount && cv.overlapCount === 0, `${cv.coveredCount}/${cv.parentCount}`);
+ok("children counts sum to parent when partitioned", cv.children.reduce((a, c) => a + c.count, 0) === cv.parentCount);
+eng.remove(["mZara", "mRaj", "mChen"]);
+cv = eng.coverageAt("root", day);
+ok("removing children leaves an uncovered remainder", cv.coveredCount < cv.parentCount, `${cv.parentCount - cv.coveredCount} unassigned`);
+eng.upsert([{ id: "dup", parent: "root", rule: { t: "account", field: "manager", values: ["George"] } }]);
+cv = eng.coverageAt("root", day);
+ok("duplicate child is reported as overlap", cv.overlapCount > 0, `${cv.overlapCount} rows in 2 children`);
+eng.upsert([{ id: "dated", parent: "root", rule: dated }]);
+const cs = await eng.coverageSeries("root", 99);
+ok("coverage series has one value per day in [0,1]", cs!.count.length === ds.D && cs!.count.every((v) => v >= 0 && v <= 1));
+const ovw = eng.overview(day, 50, 99);
+ok("overview: root count matches pile and parent index precedes child", ovw.nodes[0].count === all.count && ovw.nodes.every((n, i) => n.parent < i));
+const rootN = ovw.nodes[0], direct = ovw.nodes.filter((n) => n.parent === 0 && !n.more);
+ok("overview: root coverage equals coverageAt", rootN.covered === eng.coverageAt("root", day).coveredCount, `${rootN.covered}/${rootN.count}`);
+const tiny = eng.overview(day, 4, 99);
+ok("overview: budget respected and hidden siblings summarised as +N more", tiny.nodes.length <= 5 && tiny.nodes.some((n) => n.more > 0));
+ok("overview: depth limit", eng.overview(day, 500, 1).nodes.every((n) => n.depth <= 1));
+void direct;
+console.log(fails ? `\n${fails} FAILED` : "\nall checks passed");
+process.exit(fails ? 1 : 0);
