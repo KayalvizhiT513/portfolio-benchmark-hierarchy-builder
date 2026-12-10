@@ -130,3 +130,28 @@ The CSV is also committed at [sample-data/eight-attributes-1000-rows.csv](sample
 Each date has 200 positions. The sample contains 1,000 total records. Several records change their `manager` or `desk` over the dates. For example, `SEC101` moves from **Desk North** in January to **Desk South** in February, then **Desk West** in March. Its `assetId` is unchanged. Select an effective date before inspecting or comparing the generated terminal nodes.
 
 Automatic classification requires non-empty values in **every selected hierarchy attribute on every input row**. Data with null or empty selected attributes must be fixed before auto-building; no placeholder leaf is generated.
+
+## Scale Lab (millions of data points)
+
+Open `#/lab` (or the "Scale Lab" button on the classic builder). It is a stress-test harness for building reporting hierarchies on top of a very large data pile.
+
+**Data.** Generated deterministically in a Web Worker as columnar typed arrays (no per-row JS objects): 782 business days (~3 years) × positions (account × security), with trailing 3M/12M returns, 3M volatility and weight per row, plus account metadata (manager, type, mandate, domicile) and security metadata (country, sector, asset class, currency). 100K to 10M rows; 5M rows is ~120 MB inside the worker. The main thread only ever receives per-node summaries.
+
+**Construction rules** (right-click the pile or any node, or use the `+` button / Shift+F10): account-level, security-level, returns-based, top-N, bottom-N, ranking, percentile, effective-dated, logical (AND/OR), explicit constituents, aggregation factors. A child node is its rule applied to its parent's constituents.
+
+**Effective dating.** Constituents are evaluated per date, never from today's snapshot. A dated rule is a list of periods, each with its own rule; outside every period the node is empty. The node chart's red line shows how little of history's membership survives into today's snapshot.
+
+**Point-in-time vs hindsight.** Every ranking/returns rule has an "information used" switch. *Point-in-time* uses trailing metrics computed from data through the previous close (no same-day leakage; early dates without enough history are not rankable). *Hindsight* uses full-sample values on every date and is flagged HINDSIGHT in the tree.
+
+**Measuring the UI.** The bottom strip shows live FPS, p95/worst frame time and long tasks. "Run stress test" scripts: generate → build N-node tree → scrub the as-of date → scroll the tree *while* a full backtest (every node × every date) runs in the worker → select deep nodes. A final control stage deliberately blocks the main thread to prove the monitor detects stalls. `#/lab?autostress=ROWS,NODES` runs it unattended and logs `STRESS_REPORT` to the console.
+
+**Headless checks (Node, same engine as the worker).**
+
+```
+npm run verify                    # rule-engine correctness (dated rules, PIT vs hindsight, ranking, factors)
+npm run bench -- 5000000 10000    # rows, nodes
+```
+
+WebAssembly is intentionally not used: the hot loops are tight typed-array scans at ~8-10M member-rows/s per worker, and the UI is never blocked, so there is nothing yet that justifies it.
+
+**Flow diagram.** The top panel is a hybrid of a node graph and a Sankey: every node is a card (rule type, rule text, rows, share of parent, and a coverage mini-bar) and the bands between cards are as thick as the share of the parent's rows they carry. Rows that no child takes flow into a hatched *Pending* chip beside the children (click it to add a rule that covers them); rows that sit in more than one child outline the parent in red. Drag to pan, scroll to zoom, *Fit all* / *Focus branch* / *Full screen* to navigate; *Detail* sets how many nodes are drawn (shallow levels first, hidden siblings become "+N more groups"). The list below stays the keyboard-accessible view of the same tree.
